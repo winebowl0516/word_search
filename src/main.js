@@ -7,8 +7,12 @@ import { DIFFICULTY_CONFIG, generatePuzzle } from "./game/generator.js";
 import { sound } from "./game/sound.js";
 import {
   fetchLeaderboard,
+  getCurrentUser,
   getLeaderboardMode,
   initLeaderboard,
+  onAuthChange,
+  signInWithGoogle,
+  signOutUser,
   submitScore
 } from "./firebase/leaderboard.js";
 
@@ -39,6 +43,13 @@ const ICONS = {
 
 // DOM 元素參照
 const el = {
+  authBar: document.getElementById("auth-bar"),
+  btnGoogleLogin: document.getElementById("btn-google-login"),
+  userChip: document.getElementById("user-chip"),
+  userAvatar: document.getElementById("user-avatar"),
+  userName: document.getElementById("user-name"),
+  btnLogout: document.getElementById("btn-logout"),
+
   storageDot: document.getElementById("storage-dot"),
   btnLeaderboard: document.getElementById("btn-leaderboard"),
   btnSound: document.getElementById("btn-sound"),
@@ -78,6 +89,9 @@ const el = {
   victoryFinalTime: document.getElementById("victory-final-time"),
   victoryWordCount: document.getElementById("victory-word-count"),
   victoryHints: document.getElementById("victory-hints"),
+  victoryLoginBox: document.getElementById("victory-login-box"),
+  btnVictoryGoogleLogin: document.getElementById("btn-victory-google-login"),
+  victoryLoginError: document.getElementById("victory-login-error"),
   scoreForm: document.getElementById("score-form"),
   playerNameInput: document.getElementById("player-name"),
   btnSubmitScore: document.getElementById("btn-submit-score"),
@@ -534,13 +548,76 @@ function handleVictory() {
   el.victoryHints.textContent = `${state.hintsUsed} 次`;
 
   const savedName = localStorage.getItem("word_search_player_name") || "";
-  el.playerNameInput.value = savedName;
+  const user = getCurrentUser();
+  el.playerNameInput.value = savedName || (user ? user.displayName : "");
   el.btnSubmitScore.disabled = false;
   el.btnSubmitScore.textContent = "送出成績";
   el.submitFeedback.textContent = "";
   el.submitFeedback.className = "form-feedback";
+  el.victoryLoginError.textContent = "";
 
+  syncVictoryAuthUI();
   openModal("modal-victory");
+}
+
+function syncVictoryAuthUI() {
+  const isCloud = getLeaderboardMode() === "cloud";
+  const user = getCurrentUser();
+
+  if (isCloud && !user) {
+    el.victoryLoginBox.classList.remove("hidden");
+    el.scoreForm.classList.add("hidden");
+  } else {
+    el.victoryLoginBox.classList.add("hidden");
+    el.scoreForm.classList.remove("hidden");
+    if (user && !el.playerNameInput.value.trim()) {
+      el.playerNameInput.value = user.displayName || "";
+    }
+  }
+}
+
+function renderAuthUI(user) {
+  const isCloud = getLeaderboardMode() === "cloud";
+  el.authBar.classList.toggle("hidden", !isCloud);
+  if (!isCloud) return;
+
+  if (user) {
+    el.btnGoogleLogin.classList.add("hidden");
+    el.userChip.classList.remove("hidden");
+    el.userName.textContent = user.displayName;
+    if (user.photoURL) {
+      el.userAvatar.src = user.photoURL;
+      el.userAvatar.classList.remove("hidden");
+    } else {
+      el.userAvatar.classList.add("hidden");
+    }
+  } else {
+    el.btnGoogleLogin.classList.remove("hidden");
+    el.userChip.classList.add("hidden");
+  }
+
+  if (state.isCompleted) {
+    syncVictoryAuthUI();
+  }
+}
+
+async function handleGoogleLogin(errorTargetEl = null) {
+  if (errorTargetEl) errorTargetEl.textContent = "";
+  try {
+    await signInWithGoogle();
+    showToast("已登入 Google 帳號");
+  } catch (err) {
+    console.error("[Auth] Google 登入失敗：", err);
+    const msg =
+      err?.code === "auth/popup-closed-by-user"
+        ? "已取消登入"
+        : `登入失敗：${err?.message || "請確認 Firebase Google 登入已啟用"}`;
+    if (errorTargetEl) {
+      errorTargetEl.textContent = msg;
+    } else {
+      showToast(msg);
+    }
+  }
 }
 
 /* ---------------------------------------------------------
@@ -664,29 +741,57 @@ async function loadLeaderboardTab(difficulty) {
     }
 
     const frag = document.createDocumentFragment();
+    const currentUser = getCurrentUser();
+
     rows.forEach((row, index) => {
       const tr = document.createElement("tr");
+      const isMe = Boolean(currentUser && row.uid && row.uid === currentUser.uid);
+      if (isMe) tr.classList.add("is-me");
+
       const rank = index + 1;
       const rankClass = rank === 1 ? "rank-num top-1" : "rank-num";
 
-      const cells = [
-        { html: `<span class="${rankClass}">${rank}</span>` },
-        { text: row.playerName },
+      // 排名
+      const tdRank = document.createElement("td");
+      tdRank.innerHTML = `<span class="${rankClass}">${rank}</span>`;
+      tr.appendChild(tdRank);
+
+      // 玩家（頭像 + 暱稱 + 本人標記）
+      const tdPlayer = document.createElement("td");
+      const playerWrap = document.createElement("span");
+      playerWrap.className = "player-cell";
+      if (row.photoURL) {
+        const img = document.createElement("img");
+        img.className = "lb-avatar";
+        img.src = row.photoURL;
+        img.alt = "";
+        img.referrerPolicy = "no-referrer";
+        playerWrap.appendChild(img);
+      }
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = row.playerName;
+      playerWrap.appendChild(nameSpan);
+      if (isMe) {
+        const tag = document.createElement("span");
+        tag.className = "me-tag";
+        tag.textContent = "你";
+        playerWrap.appendChild(tag);
+      }
+      tdPlayer.appendChild(playerWrap);
+      tr.appendChild(tdPlayer);
+
+      // 其餘欄位
+      const extraCells = [
         { text: formatTime(row.finalSeconds), cls: "mono" },
         { text: `${row.wordCount} 字` },
         { text: row.categoryLabel },
         { text: `${row.hintsUsed} 次` },
         { text: formatDate(row.createdAtMs) }
       ];
-
-      cells.forEach((c) => {
+      extraCells.forEach((c) => {
         const td = document.createElement("td");
         if (c.cls) td.className = c.cls;
-        if (c.html) {
-          td.innerHTML = c.html;
-        } else {
-          td.textContent = c.text;
-        }
+        td.textContent = c.text;
         tr.appendChild(td);
       });
 
@@ -733,11 +838,18 @@ async function handleScoreSubmit(e) {
     });
 
     state.scoreSubmitted = true;
-    el.btnSubmitScore.textContent = "已登錄 ✓";
-    el.submitFeedback.textContent =
-      res.mode === "cloud"
-        ? "成績已成功上傳至 Firebase 全球排行榜！"
-        : "成績已儲存至本機排行榜（串接 Firebase 後即可全球同步）！";
+    el.btnSubmitScore.textContent = "已完成";
+    if (res.mode === "cloud") {
+      if (res.updated) {
+        el.submitFeedback.textContent = res.isFirstRecord
+          ? "已成功登錄你的首筆個人紀錄至全球排行榜！"
+          : "恭喜破紀錄！已更新你在本難度的個人最佳成績！";
+      } else {
+        el.submitFeedback.textContent = `已保留你在本難度的歷史最佳成績（${formatTime(res.bestSeconds)}）。`;
+      }
+    } else {
+      el.submitFeedback.textContent = "成績已儲存至本機排行榜！";
+    }
     el.submitFeedback.className = "form-feedback is-success";
   } catch (err) {
     console.error("[Leaderboard] 送出失敗：", err);
@@ -794,6 +906,15 @@ async function bootstrap() {
   });
 
   // 綁定事件
+  el.btnGoogleLogin.addEventListener("click", () => handleGoogleLogin());
+  el.btnVictoryGoogleLogin.addEventListener("click", () =>
+    handleGoogleLogin(el.victoryLoginError)
+  );
+  el.btnLogout.addEventListener("click", async () => {
+    await signOutUser();
+    showToast("已登出 Google 帳號");
+  });
+
   el.btnTheme.addEventListener("click", toggleTheme);
   el.btnSound.addEventListener("click", () => {
     sound.toggle();
@@ -876,6 +997,7 @@ async function bootstrap() {
   // 初始化 Firebase / 本機排行榜並開始第一局
   await initLeaderboard();
   updateStorageBadge();
+  onAuthChange(renderAuthUI);
   startNewGame();
 }
 

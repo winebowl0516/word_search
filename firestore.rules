@@ -1,17 +1,20 @@
 rules_version = '2';
 
-// Firebase Firestore 安全規則範本
-// 請將此檔案內容貼到 Firebase Console > Firestore Database > Rules 並發佈
+// Firebase Firestore 安全規則（方案 A：僅限 Google 登入上榜，每人每難度保留個人最佳紀錄）
+// 請貼到 Firebase Console > Firestore Database > Rules 並發佈
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /leaderboards/{difficulty}/scores/{scoreId} {
-      // 允許所有玩家瀏覽排行榜
+    match /leaderboards/{difficulty}/scores/{uid} {
+      // 所有人（含未登入訪客）皆可瀏覽排行榜
       allow read: if true;
 
-      // 允許新增符合格式與合理範圍的成績紀錄
-      allow create: if
-        difficulty in ['easy', 'medium', 'hard', 'nightmare']
+      // 僅允許已登入的使用者新增或更新「自己 uid」的成績文件
+      allow create, update: if
+        request.auth != null
+        && request.auth.uid == uid
+        && difficulty in ['easy', 'medium', 'hard', 'nightmare']
         && request.resource.data.keys().hasAll([
+          'uid',
           'playerName',
           'difficulty',
           'wordCount',
@@ -19,6 +22,7 @@ service cloud.firestore {
           'finalSeconds',
           'hintsUsed'
         ])
+        && request.resource.data.uid == request.auth.uid
         && request.resource.data.difficulty == difficulty
         && request.resource.data.playerName is string
         && request.resource.data.playerName.size() >= 1
@@ -34,8 +38,8 @@ service cloud.firestore {
         && request.resource.data.hintsUsed >= 0
         && request.resource.data.hintsUsed <= 100;
 
-      // 禁止修改或刪除既有排行榜成績
-      allow update, delete: if false;
+      // 禁止刪除排行榜成績
+      allow delete: if false;
     }
   }
 }

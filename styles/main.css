@@ -118,6 +118,53 @@ body {
   gap: 6px;
 }
 
+.auth-bar {
+  display: flex;
+  align-items: center;
+}
+
+.user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 10px 3px 4px;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 12.5px;
+}
+
+.user-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--surface-subtle);
+}
+
+.user-name {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.text-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-faint);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.text-link-btn:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
 .nav-btn,
 .icon-btn {
   background: transparent;
@@ -718,6 +765,27 @@ body {
   font-size: 18px;
 }
 
+.victory-login-box {
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  border-radius: var(--radius);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.login-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+
+.btn-full {
+  width: 100%;
+}
+
 .score-form {
   display: flex;
   flex-direction: column;
@@ -810,6 +878,34 @@ body {
 
 .leaderboard-table tbody tr:hover {
   background: var(--surface-subtle);
+}
+
+.leaderboard-table tbody tr.is-me {
+  background: rgba(44, 94, 79, 0.1);
+}
+
+.player-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lb-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--surface-subtle);
+}
+
+.me-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--accent);
+  color: #ffffff;
 }
 
 .rank-num {
