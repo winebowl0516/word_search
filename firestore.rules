@@ -1,0 +1,41 @@
+rules_version = '2';
+
+// Firebase Firestore 安全規則範本
+// 請將此檔案內容貼到 Firebase Console > Firestore Database > Rules 並發佈
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /leaderboards/{difficulty}/scores/{scoreId} {
+      // 允許所有玩家瀏覽排行榜
+      allow read: if true;
+
+      // 允許新增符合格式與合理範圍的成績紀錄
+      allow create: if
+        difficulty in ['easy', 'medium', 'hard', 'nightmare']
+        && request.resource.data.keys().hasAll([
+          'playerName',
+          'difficulty',
+          'wordCount',
+          'elapsedSeconds',
+          'finalSeconds',
+          'hintsUsed'
+        ])
+        && request.resource.data.difficulty == difficulty
+        && request.resource.data.playerName is string
+        && request.resource.data.playerName.size() >= 1
+        && request.resource.data.playerName.size() <= 20
+        && request.resource.data.wordCount is int
+        && request.resource.data.wordCount >= 15
+        && request.resource.data.wordCount <= 80
+        && request.resource.data.elapsedSeconds is int
+        && request.resource.data.elapsedSeconds >= 5
+        && request.resource.data.finalSeconds is int
+        && request.resource.data.finalSeconds >= request.resource.data.elapsedSeconds
+        && request.resource.data.hintsUsed is int
+        && request.resource.data.hintsUsed >= 0
+        && request.resource.data.hintsUsed <= 100;
+
+      // 禁止修改或刪除既有排行榜成績
+      allow update, delete: if false;
+    }
+  }
+}

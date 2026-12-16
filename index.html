@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Word Search — 英文單字搜尋</title>
+  <meta name="description" content="線上英文單字搜尋益智遊戲，支援簡單到惡夢四種難度與 Firebase 全球排行榜。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;600;700&family=Libre+Baskerville:wght@700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles/main.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 報頭導覽列 -->
+    <header class="masthead">
+      <div class="masthead-left">
+        <h1 class="brand-title">WORD SEARCH</h1>
+        <span class="brand-divider" aria-hidden="true"></span>
+        <span class="brand-subtitle">英文單字搜尋</span>
+      </div>
+
+      <div class="masthead-right">
+        <button id="btn-leaderboard" class="nav-btn" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" />
+            <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" />
+            <path d="M4 22h16" />
+            <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" />
+            <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" />
+            <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" />
+          </svg>
+          <span>排行榜</span>
+          <span id="storage-dot" class="status-dot" title="排行榜連線狀態"></span>
+        </button>
+
+        <button id="btn-sound" class="icon-btn" type="button" title="切換音效" aria-label="切換音效"></button>
+        <button id="btn-theme" class="icon-btn" type="button" title="切換深淺色" aria-label="切換深淺色"></button>
+      </div>
+    </header>
+
+    <!-- 扁平工具與狀態列 -->
+    <section class="toolbar" aria-label="遊戲設定與狀態">
+      <div class="toolbar-controls">
+        <label class="field">
+          <span class="field-label">難度</span>
+          <select id="select-difficulty" class="select-input">
+            <option value="easy">簡單（15–20 字）</option>
+            <option value="medium">中等（21–30 字）</option>
+            <option value="hard">困難（31–40 字）</option>
+            <option value="nightmare">惡夢（50+ 字）</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span class="field-label">主題</span>
+          <select id="select-category" class="select-input"></select>
+        </label>
+
+        <div class="toolbar-buttons">
+          <button id="btn-new-game" class="btn btn-ink" type="button">新開一局</button>
+          <button id="btn-hint" class="btn btn-outline" type="button" title="標示一個未找到單字的首字母（每次提示加計 10 秒）">
+            提示 <span class="muted-note">+10s</span>
+          </button>
+          <button id="btn-pause" class="btn btn-outline" type="button">暫停</button>
+        </div>
+      </div>
+
+      <div class="toolbar-stats" aria-live="polite">
+        <div class="stat-item">
+          <span class="stat-label">進度</span>
+          <strong id="stat-progress" class="stat-value mono">0 / 0</strong>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">時間</span>
+          <strong id="stat-timer" class="stat-value mono">00:00</strong>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">提示</span>
+          <strong id="stat-hints" class="stat-value mono">0</strong>
+        </div>
+      </div>
+    </section>
+
+    <!-- 主遊戲區 -->
+    <main class="game-layout">
+      <!-- 左側：盤面主舞台 -->
+      <section class="board-section" aria-label="單字搜尋盤面">
+        <div class="board-header">
+          <div class="board-meta">
+            <span id="board-info-tag" class="board-spec mono">14 × 14</span>
+            <span id="selection-preview" class="selection-preview" aria-live="polite">拖曳或點擊起訖字母圈選單字</span>
+          </div>
+          <div class="zoom-group" aria-label="盤面縮放">
+            <button id="btn-zoom-out" class="zoom-btn" type="button" title="縮小">−</button>
+            <button id="btn-zoom-reset" class="zoom-btn zoom-label mono" type="button" title="重設大小">100%</button>
+            <button id="btn-zoom-in" class="zoom-btn" type="button" title="放大">＋</button>
+          </div>
+        </div>
+
+        <div id="board-scroll" class="board-scroll">
+          <div id="board-stage" class="board-stage">
+            <svg id="board-svg" class="board-svg" aria-hidden="true">
+              <g id="found-lines"></g>
+              <g id="active-line"></g>
+            </svg>
+            <div id="letter-grid" class="letter-grid" role="grid" aria-label="字母方格"></div>
+
+            <!-- 暫停遮罩 -->
+            <div id="pause-overlay" class="pause-overlay hidden" role="dialog" aria-modal="false">
+              <div class="pause-card">
+                <h2>遊戲已暫停</h2>
+                <p>計時器已停止，準備好隨時繼續。</p>
+                <button id="btn-resume" class="btn btn-ink" type="button">繼續遊戲</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 右側：印刷風格單字表 -->
+      <aside class="wordlist-section" aria-label="目標單字清單">
+        <div class="wordlist-header">
+          <div>
+            <h2 class="section-heading">WORD LIST</h2>
+            <p id="wordlist-subtitle" class="section-sub">共 0 個英文單字</p>
+          </div>
+          <label class="checkbox-label">
+            <input id="toggle-hide-found" type="checkbox" />
+            <span>隱藏已找到</span>
+          </label>
+        </div>
+
+        <ul id="word-list" class="word-list"></ul>
+
+        <p class="footnote">
+          提示：支援 8 方向（橫、直、斜與反向）；可直接拖曳，或點擊起點與終點字母。
+        </p>
+      </aside>
+    </main>
+  </div>
+
+  <!-- 過關結算彈窗 -->
+  <div id="modal-victory" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="victory-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <p class="modal-kicker">PUZZLE COMPLETE</p>
+          <h2 id="victory-title">挑戰完成</h2>
+        </div>
+        <button class="modal-close" data-close-modal="modal-victory" type="button" aria-label="關閉">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <p id="victory-summary" class="victory-summary"></p>
+
+        <div class="victory-metrics">
+          <div class="metric-cell">
+            <span class="metric-label">最終成績</span>
+            <strong id="victory-final-time" class="metric-value mono">00:00</strong>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">單字數</span>
+            <strong id="victory-word-count" class="metric-value mono">0</strong>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">提示次數</span>
+            <strong id="victory-hints" class="metric-value mono">0</strong>
+          </div>
+        </div>
+
+        <form id="score-form" class="score-form">
+          <label for="player-name" class="form-label">登錄排行榜暱稱</label>
+          <div class="form-row">
+            <input
+              id="player-name"
+              class="text-input"
+              type="text"
+              maxlength="20"
+              placeholder="輸入你的名字"
+              required
+              autocomplete="nickname"
+            />
+            <button id="btn-submit-score" class="btn btn-ink" type="submit">送出成績</button>
+          </div>
+          <p id="submit-feedback" class="form-feedback" aria-live="polite"></p>
+        </form>
+      </div>
+
+      <div class="modal-footer">
+        <button id="btn-victory-leaderboard" class="btn btn-outline" type="button">查看排行榜</button>
+        <button id="btn-play-again" class="btn btn-ink" type="button">再玩一局</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 排行榜彈窗 -->
+  <div id="modal-leaderboard" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="leaderboard-title">
+    <div class="modal-card leaderboard-card">
+      <div class="modal-header">
+        <div>
+          <p class="modal-kicker">LEADERBOARD</p>
+          <h2 id="leaderboard-title">排行榜</h2>
+          <p id="leaderboard-mode-note" class="modal-subtitle"></p>
+        </div>
+        <button class="modal-close" data-close-modal="modal-leaderboard" type="button" aria-label="關閉">✕</button>
+      </div>
+
+      <div class="tab-bar" role="tablist" aria-label="排行榜難度分頁">
+        <button class="tab-btn active" data-lb-difficulty="easy" role="tab" type="button">簡單</button>
+        <button class="tab-btn" data-lb-difficulty="medium" role="tab" type="button">中等</button>
+        <button class="tab-btn" data-lb-difficulty="hard" role="tab" type="button">困難</button>
+        <button class="tab-btn" data-lb-difficulty="nightmare" role="tab" type="button">惡夢</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="leaderboard-loading" class="empty-state hidden">載入紀錄中...</div>
+        <div id="leaderboard-empty" class="empty-state hidden">這個難度目前還沒有紀錄。</div>
+        <div class="table-wrap">
+          <table id="leaderboard-table" class="leaderboard-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>玩家</th>
+                <th>時間</th>
+                <th>字數</th>
+                <th>主題</th>
+                <th>提示</th>
+                <th>日期</th>
+              </tr>
+            </thead>
+            <tbody id="leaderboard-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="btn-refresh-leaderboard" class="btn btn-outline" type="button">重新整理</button>
+        <button class="btn btn-ink" data-close-modal="modal-leaderboard" type="button">關閉</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
