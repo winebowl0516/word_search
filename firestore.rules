@@ -1,14 +1,13 @@
 rules_version = '2';
 
-// Firebase Firestore 安全規則（方案 A：僅限 Google 登入上榜，每人每難度保留個人最佳紀錄）
-// 請貼到 Firebase Console > Firestore Database > Rules 並發佈
+// Firebase Firestore 安全規則
+// 1. 單人排行榜：僅限 Google 登入使用者寫入/更新自己的最佳紀錄
+// 2. 房號聯機對戰：僅限 Google 登入使用者建立、加入與搶字
 service cloud.firestore {
   match /databases/{database}/documents {
     match /leaderboards/{difficulty}/scores/{uid} {
-      // 所有人（含未登入訪客）皆可瀏覽排行榜
       allow read: if true;
 
-      // 僅允許已登入的使用者新增或更新「自己 uid」的成績文件
       allow create, update: if
         request.auth != null
         && request.auth.uid == uid
@@ -38,7 +37,32 @@ service cloud.firestore {
         && request.resource.data.hintsUsed >= 0
         && request.resource.data.hintsUsed <= 100;
 
-      // 禁止刪除排行榜成績
+      allow delete: if false;
+    }
+
+    match /rooms/{roomCode} {
+      // 僅限已登入玩家查詢與即時監聽房間狀態
+      allow read: if request.auth != null && roomCode.size() == 6;
+
+      // 建立新房間：必須為已登入房主且格式合法
+      allow create: if
+        request.auth != null
+        && roomCode.size() == 6
+        && request.resource.data.code == roomCode
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.status == 'waiting'
+        && request.resource.data.difficulty in ['easy', 'medium', 'hard', 'nightmare']
+        && request.resource.data.gridRows is list
+        && request.resource.data.words is list;
+
+      // 更新房間（加入、開始、搶字、再開一局）：已登入玩家可透過 Transaction 更新
+      allow update: if
+        request.auth != null
+        && roomCode.size() == 6
+        && request.resource.data.code == resource.data.code
+        && request.resource.data.hostUid == resource.data.hostUid
+        && request.resource.data.status in ['waiting', 'playing', 'finished'];
+
       allow delete: if false;
     }
   }

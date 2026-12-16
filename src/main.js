@@ -15,6 +15,16 @@ import {
   signOutUser,
   submitScore
 } from "./firebase/leaderboard.js";
+import {
+  claimWordInRoom,
+  createRoom,
+  deserializeRoomPuzzle,
+  joinRoom,
+  normalizeRoomCode,
+  restartRoomGame,
+  startRoomGame,
+  subscribeRoom
+} from "./firebase/rooms.js";
 
 const HINT_PENALTY_SECONDS = 10;
 
@@ -43,6 +53,44 @@ const ICONS = {
 
 // DOM 元素參照
 const el = {
+  btnModeSolo: document.getElementById("btn-mode-solo"),
+  btnModeMulti: document.getElementById("btn-mode-multi"),
+  soloToolbar: document.getElementById("solo-toolbar"),
+  multiLobby: document.getElementById("multi-lobby"),
+  lobbyAuthGate: document.getElementById("lobby-auth-gate"),
+  btnLobbyGoogleLogin: document.getElementById("btn-lobby-google-login"),
+  lobbyPanels: document.getElementById("lobby-panels"),
+  multiSelectDifficulty: document.getElementById("multi-select-difficulty"),
+  multiSelectCategory: document.getElementById("multi-select-category"),
+  btnCreateRoom: document.getElementById("btn-create-room"),
+  joinRoomForm: document.getElementById("join-room-form"),
+  inputRoomCode: document.getElementById("input-room-code"),
+  btnJoinRoom: document.getElementById("btn-join-room"),
+  lobbyError: document.getElementById("lobby-error"),
+
+  roomBar: document.getElementById("room-bar"),
+  roomCodeDisplay: document.getElementById("room-code-display"),
+  btnCopyCode: document.getElementById("btn-copy-code"),
+  btnCopyLink: document.getElementById("btn-copy-link"),
+  roomRoundMeta: document.getElementById("room-round-meta"),
+  roomRemaining: document.getElementById("room-remaining"),
+  roomTimer: document.getElementById("room-timer"),
+  btnRoomStart: document.getElementById("btn-room-start"),
+  btnRoomRestart: document.getElementById("btn-room-restart"),
+  btnRoomLeave: document.getElementById("btn-room-leave"),
+  roomScoreboard: document.getElementById("room-scoreboard"),
+  gameLayout: document.getElementById("game-layout"),
+  waitingOverlay: document.getElementById("waiting-overlay"),
+  waitingTitle: document.getElementById("waiting-title"),
+  waitingDesc: document.getElementById("waiting-desc"),
+  btnOverlayStart: document.getElementById("btn-overlay-start"),
+
+  modalRoomResult: document.getElementById("modal-room-result"),
+  roomResultSummary: document.getElementById("room-result-summary"),
+  roomResultList: document.getElementById("room-result-list"),
+  btnResultLeave: document.getElementById("btn-result-leave"),
+  btnResultRestart: document.getElementById("btn-result-restart"),
+
   authBar: document.getElementById("auth-bar"),
   btnGoogleLogin: document.getElementById("btn-google-login"),
   userChip: document.getElementById("user-chip"),
@@ -113,14 +161,24 @@ const el = {
 
 // 遊戲狀態
 const state = {
+  mode: "solo", // "solo" | "multiplayer"
   puzzle: null,
-  foundMap: new Map(), // word -> { color, start, end }
+  foundMap: new Map(), // word -> { color, start, end, claimerName? }
   elapsedSeconds: 0,
   hintsUsed: 0,
   isPaused: false,
   isCompleted: false,
   scoreSubmitted: false,
   timerId: null,
+
+  // 聯機房間狀態
+  roomCode: null,
+  roomData: null,
+  roomUnsub: null,
+  roomRenderedRound: 0,
+  roomResultShownRound: 0,
+  pendingInviteCode: null,
+  isClaiming: false,
 
   // 盤面尺寸與縮放
   baseCellSize: 38,
@@ -351,6 +409,12 @@ function checkSelection(cells) {
     return false;
   }
 
+  // 聯機搶字模式：走 Firestore Transaction 原子搶字
+  if (state.mode === "multiplayer" && state.roomCode) {
+    handleMultiplayerClaim(match.word, cells[0], cells[cells.length - 1]);
+    return true;
+  }
+
   const color = HIGHLIGHT_PALETTE[state.foundMap.size % HIGHLIGHT_PALETTE.length];
   state.foundMap.set(match.word, {
     color,
@@ -370,7 +434,7 @@ function checkSelection(cells) {
   return true;
 }
 
-function markWordFoundInList(word, color) {
+function markWordFoundInList(word, color, claimerName = "") {
   const item = el.wordList.querySelector(`.word-item[data-word="${word}"]`);
   if (!item) return;
   item.classList.add("is-found");
@@ -380,6 +444,10 @@ function markWordFoundInList(word, color) {
   const dot = item.querySelector(".word-dot");
   if (dot) {
     dot.style.backgroundColor = color.replace(/0\.\d+\)$/, "0.95)");
+  }
+  const claimerEl = item.querySelector(".word-claimer");
+  if (claimerEl) {
+    claimerEl.textContent = claimerName;
   }
 }
 
@@ -394,6 +462,10 @@ function updateStatsUI() {
 function startTimer() {
   stopTimer();
   state.timerId = setInterval(() => {
+    if (state.mode === "multiplayer") {
+      updateRoomTimerUI();
+      return;
+    }
     if (!state.isPaused && !state.isCompleted) {
       state.elapsedSeconds++;
       el.statTimer.textContent = formatTime(state.elapsedSeconds);
@@ -475,11 +547,22 @@ function renderBoard() {
     const textSpan = document.createElement("span");
     textSpan.textContent = entry.word;
 
+    const rightWrap = document.createElement("span");
+    rightWrap.style.display = "inline-flex";
+    rightWrap.style.alignItems = "center";
+    rightWrap.style.gap = "4px";
+
+    const claimerSpan = document.createElement("span");
+    claimerSpan.className = "word-claimer";
+
     const dot = document.createElement("span");
     dot.className = "word-dot";
 
+    rightWrap.appendChild(claimerSpan);
+    rightWrap.appendChild(dot);
+
     li.appendChild(textSpan);
-    li.appendChild(dot);
+    li.appendChild(rightWrap);
     listFrag.appendChild(li);
   }
   el.wordList.appendChild(listFrag);
@@ -599,6 +682,14 @@ function renderAuthUI(user) {
   if (state.isCompleted) {
     syncVictoryAuthUI();
   }
+  if (state.mode === "multiplayer") {
+    syncMultiplayerLobbyUI();
+    if (user && state.pendingInviteCode && !state.roomCode) {
+      const code = state.pendingInviteCode;
+      state.pendingInviteCode = null;
+      enterRoomByCode(code);
+    }
+  }
 }
 
 async function handleGoogleLogin(errorTargetEl = null) {
@@ -625,6 +716,7 @@ async function handleGoogleLogin(errorTargetEl = null) {
    --------------------------------------------------------- */
 function onBoardPointerDown(e) {
   if (!state.puzzle || state.isPaused || state.isCompleted) return;
+  if (state.mode === "multiplayer" && state.roomData?.status !== "playing") return;
   if (e.button !== undefined && e.button !== 0) return;
 
   const cell = getCellFromPoint(e.clientX, e.clientY);
@@ -861,6 +953,393 @@ async function handleScoreSubmit(e) {
 }
 
 /* ---------------------------------------------------------
+   單人 / 房號聯機模式切換與即時對戰同步
+   --------------------------------------------------------- */
+function switchMode(nextMode) {
+  if (state.mode === nextMode) return;
+
+  if (state.mode === "multiplayer" && state.roomCode) {
+    cleanupRoomSession();
+  }
+
+  state.mode = nextMode;
+  el.btnModeSolo.classList.toggle("active", nextMode === "solo");
+  el.btnModeSolo.setAttribute("aria-selected", String(nextMode === "solo"));
+  el.btnModeMulti.classList.toggle("active", nextMode === "multiplayer");
+  el.btnModeMulti.setAttribute("aria-selected", String(nextMode === "multiplayer"));
+
+  closeModal("modal-victory");
+  closeModal("modal-room-result");
+
+  if (nextMode === "solo") {
+    el.soloToolbar.classList.remove("hidden");
+    el.multiLobby.classList.add("hidden");
+    el.roomBar.classList.add("hidden");
+    el.waitingOverlay.classList.add("hidden");
+    el.gameLayout.classList.remove("hidden");
+    startNewGame();
+  } else {
+    stopTimer();
+    el.soloToolbar.classList.add("hidden");
+    el.roomBar.classList.add("hidden");
+    el.gameLayout.classList.add("hidden");
+    el.multiLobby.classList.remove("hidden");
+    syncMultiplayerLobbyUI();
+  }
+}
+
+function syncMultiplayerLobbyUI() {
+  if (state.roomCode) {
+    el.multiLobby.classList.add("hidden");
+    el.roomBar.classList.remove("hidden");
+    el.gameLayout.classList.remove("hidden");
+    return;
+  }
+
+  const user = getCurrentUser();
+  el.lobbyError.textContent = "";
+  if (!user) {
+    el.lobbyAuthGate.classList.remove("hidden");
+    el.lobbyPanels.classList.add("hidden");
+  } else {
+    el.lobbyAuthGate.classList.add("hidden");
+    el.lobbyPanels.classList.remove("hidden");
+  }
+}
+
+function updateRoomTimerUI() {
+  const data = state.roomData;
+  if (!data || !data.startedAtMs) {
+    el.roomTimer.textContent = "00:00";
+    return;
+  }
+  const endMs = data.status === "finished" && data.finishedAtMs ? data.finishedAtMs : Date.now();
+  const sec = Math.max(0, Math.floor((endMs - data.startedAtMs) / 1000));
+  el.roomTimer.textContent = formatTime(sec);
+}
+
+function getSortedRoomPlayers(roomData) {
+  return Object.values(roomData?.players || {}).sort((a, b) => {
+    if ((b.score || 0) !== (a.score || 0)) {
+      return (b.score || 0) - (a.score || 0);
+    }
+    return (a.joinedAtMs || 0) - (b.joinedAtMs || 0);
+  });
+}
+
+function renderRoomScoreboard(roomData) {
+  const players = getSortedRoomPlayers(roomData);
+  const topScore = players.length > 0 ? players[0].score || 0 : 0;
+  const currentUser = getCurrentUser();
+
+  el.roomScoreboard.innerHTML = "";
+  const frag = document.createDocumentFragment();
+
+  players.forEach((p) => {
+    const chip = document.createElement("div");
+    chip.className = "player-score-chip";
+    if (topScore > 0 && (p.score || 0) === topScore) {
+      chip.classList.add("is-leader");
+    }
+
+    const swatch = document.createElement("span");
+    swatch.className = "player-color-swatch";
+    swatch.style.backgroundColor = (p.color || "").replace(/0\.\d+\)$/, "0.95)");
+    chip.appendChild(swatch);
+
+    if (p.photoURL) {
+      const img = document.createElement("img");
+      img.className = "lb-avatar";
+      img.src = p.photoURL;
+      img.alt = "";
+      img.referrerPolicy = "no-referrer";
+      chip.appendChild(img);
+    }
+
+    const name = document.createElement("span");
+    name.textContent = p.name + (currentUser && p.uid === currentUser.uid ? " (你)" : "");
+    chip.appendChild(name);
+
+    if (p.uid === roomData.hostUid) {
+      const hostTag = document.createElement("span");
+      hostTag.className = "host-tag";
+      hostTag.textContent = "房主";
+      chip.appendChild(hostTag);
+    }
+
+    const score = document.createElement("span");
+    score.className = "player-score-num";
+    score.textContent = `${p.score || 0}`;
+    chip.appendChild(score);
+
+    frag.appendChild(chip);
+  });
+
+  el.roomScoreboard.appendChild(frag);
+}
+
+function showRoomResultModal(roomData) {
+  const players = getSortedRoomPlayers(roomData);
+  const topScore = players[0]?.score || 0;
+  const winners = players.filter((p) => (p.score || 0) === topScore);
+  const isHost = getCurrentUser()?.uid === roomData.hostUid;
+
+  const winnerNames = winners.map((w) => w.name).join("、");
+  el.roomResultSummary.textContent =
+    winners.length > 1
+      ? `第 ${roomData.round || 1} 局平手！${winnerNames} 並列第一（各找到 ${topScore} 字）。`
+      : `第 ${roomData.round || 1} 局冠軍：${winnerNames}（共找到 ${topScore} 個單字）！`;
+
+  el.roomResultList.innerHTML = "";
+  players.forEach((p, idx) => {
+    const li = document.createElement("li");
+    li.className = "result-ranking-item";
+
+    const left = document.createElement("div");
+    left.className = "result-player-left";
+
+    const rank = document.createElement("span");
+    rank.className = idx === 0 ? "rank-num top-1" : "rank-num";
+    rank.textContent = `#${idx + 1}`;
+    left.appendChild(rank);
+
+    const swatch = document.createElement("span");
+    swatch.className = "player-color-swatch";
+    swatch.style.backgroundColor = (p.color || "").replace(/0\.\d+\)$/, "0.95)");
+    left.appendChild(swatch);
+
+    if (p.photoURL) {
+      const img = document.createElement("img");
+      img.className = "lb-avatar";
+      img.src = p.photoURL;
+      img.alt = "";
+      img.referrerPolicy = "no-referrer";
+      left.appendChild(img);
+    }
+
+    const name = document.createElement("span");
+    name.textContent = p.name;
+    left.appendChild(name);
+
+    const right = document.createElement("span");
+    right.className = "result-score-right";
+    right.textContent = `${p.score || 0} 字`;
+
+    li.appendChild(left);
+    li.appendChild(right);
+    el.roomResultList.appendChild(li);
+  });
+
+  el.btnResultRestart.classList.toggle("hidden", !isHost);
+  openModal("modal-room-result");
+  sound.playVictory();
+}
+
+function handleRoomSnapshot(roomData) {
+  if (!roomData) {
+    showToast("房間已關閉或不存在");
+    cleanupRoomSession();
+    syncMultiplayerLobbyUI();
+    return;
+  }
+
+  const prevClaimsCount = state.foundMap.size;
+  state.roomData = roomData;
+
+  const isHost = getCurrentUser()?.uid === roomData.hostUid;
+  const round = Number(roomData.round) || 1;
+  const diffCfg = DIFFICULTY_CONFIG[roomData.difficulty] || DIFFICULTY_CONFIG.easy;
+
+  // 若進入新房間或房主開了新一局，重新渲染盤面
+  if (state.roomRenderedRound !== round || !state.puzzle) {
+    state.roomRenderedRound = round;
+    state.foundMap = new Map();
+    state.isPaused = false;
+    state.isCompleted = false;
+    clearClickAnchor();
+    clearActiveLine();
+    closeModal("modal-room-result");
+
+    state.puzzle = deserializeRoomPuzzle(roomData);
+    renderBoard();
+    updateSelectionPreview("開戰後拖曳或點擊起訖字母搶字！", false);
+  }
+
+  // 同步所有已被搶走的單字
+  const claims = roomData.claims || {};
+  let newlyClaimedByOther = false;
+  for (const [word, c] of Object.entries(claims)) {
+    if (!state.foundMap.has(word)) {
+      state.foundMap.set(word, {
+        color: c.color,
+        start: { r: c.startR, c: c.startC },
+        end: { r: c.endR, c: c.endC },
+        claimerName: c.name
+      });
+      markWordFoundInList(word, c.color, c.name);
+      if (c.uid !== getCurrentUser()?.uid && prevClaimsCount > 0) {
+        newlyClaimedByOther = true;
+      }
+    }
+  }
+  renderFoundLines();
+  if (newlyClaimedByOther) {
+    sound.playTick();
+  }
+
+  // 更新房間列狀態
+  const totalWords = state.puzzle.words.length;
+  const claimedCount = Object.keys(claims).length;
+  el.roomCodeDisplay.textContent = roomData.code;
+  el.roomRoundMeta.textContent = `第 ${round} 局 ｜ ${diffCfg.shortLabel} ｜ ${roomData.categoryLabel || "綜合"}`;
+  el.roomRemaining.textContent = `${claimedCount} / ${totalWords}`;
+  updateRoomTimerUI();
+  renderRoomScoreboard(roomData);
+
+  const isWaiting = roomData.status === "waiting";
+  const isFinished = roomData.status === "finished";
+  const playerCount = Object.keys(roomData.players || {}).length;
+
+  el.waitingOverlay.classList.toggle("hidden", !isWaiting);
+  el.btnOverlayStart.classList.toggle("hidden", !isHost);
+  el.btnRoomStart.classList.toggle("hidden", !(isHost && isWaiting));
+  el.btnRoomRestart.classList.toggle("hidden", !(isHost && !isWaiting));
+
+  if (isWaiting) {
+    el.waitingTitle.textContent = isHost
+      ? `房間已就緒（目前 ${playerCount} 人）`
+      : `等待房主開始（目前 ${playerCount} 人）`;
+    el.waitingDesc.textContent = isHost
+      ? "把房號或邀請連結傳給朋友，人到齊後按下「開始對戰」！"
+      : "盤面已鎖定，待房主按下開始後全員同步開搶！";
+  }
+
+  if (isFinished) {
+    state.isCompleted = true;
+    if (state.roomResultShownRound !== round) {
+      state.roomResultShownRound = round;
+      showRoomResultModal(roomData);
+    }
+  }
+}
+
+async function handleMultiplayerClaim(word, start, end) {
+  if (state.isClaiming) return;
+  state.isClaiming = true;
+  try {
+    const res = await claimWordInRoom(state.roomCode, word, start, end);
+    if (res.claimed) {
+      sound.playFound();
+      updateSelectionPreview(`✓ 搶到 ${word}！+1 分`, false);
+    } else if (res.claimedBy) {
+      sound.playWrong();
+      showToast(`慢了一步！「${word}」已被 ${res.claimedBy.name} 搶先找到`);
+    }
+  } catch (err) {
+    console.error("[Rooms] 搶字失敗：", err);
+    showToast(`搶字失敗：${err.message || "請稍後再試"}`);
+  } finally {
+    state.isClaiming = false;
+  }
+}
+
+async function enterRoomByCode(code) {
+  el.lobbyError.textContent = "";
+  try {
+    const normalized = await joinRoom(code);
+    await attachRoomSubscription(normalized);
+  } catch (err) {
+    el.lobbyError.textContent = err.message || "加入房間失敗";
+  }
+}
+
+async function attachRoomSubscription(code) {
+  cleanupRoomSession();
+  state.roomCode = code;
+  state.roomRenderedRound = 0;
+  state.roomResultShownRound = 0;
+
+  // 更新網址列參數方便分享
+  const url = new URL(window.location.href);
+  url.searchParams.set("room", code);
+  window.history.replaceState({}, "", url.toString());
+
+  syncMultiplayerLobbyUI();
+  startTimer();
+
+  state.roomUnsub = await subscribeRoom(
+    code,
+    (data) => handleRoomSnapshot(data),
+    (err) => showToast(`連線中斷：${err.message || "請重新整理"}`)
+  );
+}
+
+function cleanupRoomSession() {
+  if (state.roomUnsub) {
+    state.roomUnsub();
+    state.roomUnsub = null;
+  }
+  state.roomCode = null;
+  state.roomData = null;
+  state.roomRenderedRound = 0;
+  state.roomResultShownRound = 0;
+  stopTimer();
+
+  const url = new URL(window.location.href);
+  if (url.searchParams.has("room")) {
+    url.searchParams.delete("room");
+    window.history.replaceState({}, "", url.toString());
+  }
+}
+
+async function handleCreateRoom() {
+  el.lobbyError.textContent = "";
+  el.btnCreateRoom.disabled = true;
+  el.btnCreateRoom.textContent = "建立中...";
+  try {
+    const difficulty = el.multiSelectDifficulty.value;
+    const category = el.multiSelectCategory.value;
+    const catObj = getCategoriesList().find((c) => c.id === category);
+    const puzzle = generatePuzzle(difficulty, category);
+
+    const code = await createRoom({
+      difficulty,
+      category,
+      categoryLabel: catObj ? catObj.label.split(" ")[0] : "綜合",
+      puzzle
+    });
+
+    await attachRoomSubscription(code);
+    showToast(`已建立房間 ${code}，快邀請朋友加入！`);
+  } catch (err) {
+    el.lobbyError.textContent = err.message || "建立房間失敗";
+  } finally {
+    el.btnCreateRoom.disabled = false;
+    el.btnCreateRoom.textContent = "建立 6 碼房間";
+  }
+}
+
+async function handleRestartRoom() {
+  if (!state.roomCode || !state.roomData) return;
+  try {
+    const difficulty = state.roomData.difficulty || "easy";
+    const category = state.roomData.category || "mix";
+    const catObj = getCategoriesList().find((c) => c.id === category);
+    const puzzle = generatePuzzle(difficulty, category);
+
+    await restartRoomGame(state.roomCode, {
+      difficulty,
+      category,
+      categoryLabel: catObj ? catObj.label.split(" ")[0] : "綜合",
+      puzzle
+    });
+    showToast("已開啟全新一局，開搶！");
+  } catch (err) {
+    showToast(err.message || "重新開局失敗");
+  }
+}
+
+/* ---------------------------------------------------------
    彈窗與主題控制
    --------------------------------------------------------- */
 function openModal(id) {
@@ -896,14 +1375,74 @@ async function bootstrap() {
   initTheme();
   updateSoundButton();
 
-  // 載入主題下拉選單
+  // 載入主題下拉選單（單人與聯機共用）
   const categories = getCategoriesList();
   categories.forEach((cat) => {
-    const opt = document.createElement("option");
-    opt.value = cat.id;
-    opt.textContent = cat.label;
-    el.selectCategory.appendChild(opt);
+    const opt1 = document.createElement("option");
+    opt1.value = cat.id;
+    opt1.textContent = cat.label;
+    el.selectCategory.appendChild(opt1);
+
+    const opt2 = document.createElement("option");
+    opt2.value = cat.id;
+    opt2.textContent = cat.label;
+    el.multiSelectCategory.appendChild(opt2);
   });
+
+  // 模式切換事件
+  el.btnModeSolo.addEventListener("click", () => switchMode("solo"));
+  el.btnModeMulti.addEventListener("click", () => switchMode("multiplayer"));
+
+  // 聯機大廳與房間按鈕事件
+  el.btnLobbyGoogleLogin.addEventListener("click", () => handleGoogleLogin());
+  el.btnCreateRoom.addEventListener("click", handleCreateRoom);
+  el.joinRoomForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const code = normalizeRoomCode(el.inputRoomCode.value);
+    el.inputRoomCode.value = code;
+    if (!code) return;
+    el.btnJoinRoom.disabled = true;
+    try {
+      await enterRoomByCode(code);
+    } finally {
+      el.btnJoinRoom.disabled = false;
+    }
+  });
+  el.btnCopyCode.addEventListener("click", async () => {
+    if (!state.roomCode) return;
+    await navigator.clipboard?.writeText(state.roomCode);
+    showToast(`已複製房號：${state.roomCode}`);
+  });
+  el.btnCopyLink.addEventListener("click", async () => {
+    if (!state.roomCode) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("room", state.roomCode);
+    await navigator.clipboard?.writeText(url.toString());
+    showToast("已複製邀請連結，傳給朋友點開就能加入！");
+  });
+  const triggerRoomStart = async () => {
+    if (!state.roomCode) return;
+    try {
+      await startRoomGame(state.roomCode);
+    } catch (err) {
+      showToast(err.message || "開始失敗");
+    }
+  };
+  el.btnRoomStart.addEventListener("click", triggerRoomStart);
+  el.btnOverlayStart.addEventListener("click", triggerRoomStart);
+  el.btnRoomRestart.addEventListener("click", handleRestartRoom);
+  el.btnResultRestart.addEventListener("click", handleRestartRoom);
+
+  const leaveToLobby = () => {
+    closeModal("modal-room-result");
+    cleanupRoomSession();
+    el.roomBar.classList.add("hidden");
+    el.gameLayout.classList.add("hidden");
+    el.multiLobby.classList.remove("hidden");
+    syncMultiplayerLobbyUI();
+  };
+  el.btnRoomLeave.addEventListener("click", leaveToLobby);
+  el.btnResultLeave.addEventListener("click", leaveToLobby);
 
   // 綁定事件
   el.btnGoogleLogin.addEventListener("click", () => handleGoogleLogin());
@@ -986,7 +1525,7 @@ async function bootstrap() {
   document.querySelectorAll("[data-close-modal]").forEach((btn) => {
     btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
   });
-  [el.modalVictory, el.modalLeaderboard].forEach((backdrop) => {
+  [el.modalVictory, el.modalLeaderboard, el.modalRoomResult].forEach((backdrop) => {
     backdrop.addEventListener("click", (e) => {
       if (e.target === backdrop) {
         backdrop.classList.add("hidden");
@@ -994,11 +1533,24 @@ async function bootstrap() {
     });
   });
 
-  // 初始化 Firebase / 本機排行榜並開始第一局
+  // 初始化 Firebase / 本機排行榜
   await initLeaderboard();
   updateStorageBadge();
   onAuthChange(renderAuthUI);
-  startNewGame();
+
+  // 若網址帶有 ?room=XXXXXX 邀請碼，自動切換到聯機模式並準備加入
+  const inviteCode = normalizeRoomCode(new URLSearchParams(window.location.search).get("room"));
+  if (inviteCode.length === 6) {
+    el.inputRoomCode.value = inviteCode;
+    state.pendingInviteCode = inviteCode;
+    switchMode("multiplayer");
+    if (getCurrentUser()) {
+      state.pendingInviteCode = null;
+      enterRoomByCode(inviteCode);
+    }
+  } else {
+    startNewGame();
+  }
 }
 
 bootstrap();

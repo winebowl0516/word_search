@@ -88,6 +88,16 @@ export function getLeaderboardMode() {
   return state.mode;
 }
 
+export function getFirebaseContext() {
+  return {
+    mode: state.mode,
+    db: state.db,
+    auth: state.auth,
+    firestoreSdk: state.firestoreSdk,
+    currentUser: state.currentUser
+  };
+}
+
 export function getCurrentUser() {
   return state.currentUser;
 }

@@ -17,7 +17,10 @@
       <div class="masthead-left">
         <h1 class="brand-title">WORD SEARCH</h1>
         <span class="brand-divider" aria-hidden="true"></span>
-        <span class="brand-subtitle">英文單字搜尋</span>
+        <div class="mode-switch" role="tablist" aria-label="遊戲模式切換">
+          <button id="btn-mode-solo" class="mode-tab active" type="button" role="tab" aria-selected="true">單人模式</button>
+          <button id="btn-mode-multi" class="mode-tab" type="button" role="tab" aria-selected="false">房號聯機</button>
+        </div>
       </div>
 
       <div class="masthead-right">
@@ -57,8 +60,8 @@
       </div>
     </header>
 
-    <!-- 扁平工具與狀態列 -->
-    <section class="toolbar" aria-label="遊戲設定與狀態">
+    <!-- 單人模式工具與狀態列 -->
+    <section id="solo-toolbar" class="toolbar" aria-label="單人遊戲設定與狀態">
       <div class="toolbar-controls">
         <label class="field">
           <span class="field-label">難度</span>
@@ -100,8 +103,89 @@
       </div>
     </section>
 
+    <!-- 聯機模式：大廳面板（尚未進房時顯示） -->
+    <section id="multi-lobby" class="multi-lobby hidden" aria-label="房號聯機大廳">
+      <div id="lobby-auth-gate" class="lobby-auth-gate hidden">
+        <h2>房號聯機搶字對戰</h2>
+        <p>與朋友輸入同一個 6 碼房號，在同張盤面上即時搶字，最後比誰找到最多單字！請先登入 Google 帳號即可建立或加入房間。</p>
+        <button id="btn-lobby-google-login" class="btn btn-ink" type="button">使用 Google 帳號登入</button>
+      </div>
+
+      <div id="lobby-panels" class="lobby-grid hidden">
+        <div class="lobby-card">
+          <p class="modal-kicker">CREATE ROOM</p>
+          <h2>建立新房間</h2>
+          <p class="lobby-desc">設定難度與主題，產生 6 碼房號分享給朋友加入。</p>
+          <div class="lobby-fields">
+            <label class="lobby-field">
+              <span class="field-label">對戰難度</span>
+              <select id="multi-select-difficulty" class="select-input">
+                <option value="easy">簡單（15–20 字）</option>
+                <option value="medium">中等（21–30 字）</option>
+                <option value="hard">困難（31–40 字）</option>
+                <option value="nightmare">惡夢（50+ 字）</option>
+              </select>
+            </label>
+            <label class="lobby-field">
+              <span class="field-label">單字主題</span>
+              <select id="multi-select-category" class="select-input"></select>
+            </label>
+          </div>
+          <button id="btn-create-room" class="btn btn-ink" type="button">建立 6 碼房間</button>
+        </div>
+
+        <div class="lobby-card">
+          <p class="modal-kicker">JOIN ROOM</p>
+          <h2>加入朋友的房間</h2>
+          <p class="lobby-desc">輸入房主提供的 6 碼房號，或直接點開邀請連結即可加入。</p>
+          <form id="join-room-form" class="join-form">
+            <input
+              id="input-room-code"
+              class="text-input room-code-input mono"
+              type="text"
+              maxlength="6"
+              placeholder="輸入 6 碼房號"
+              autocomplete="off"
+              required
+            />
+            <button id="btn-join-room" class="btn btn-ink" type="submit">加入對戰</button>
+          </form>
+          <p id="lobby-error" class="form-feedback is-error" aria-live="polite"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 聯機模式：房間狀態列與即時記分板（進房後顯示） -->
+    <section id="room-bar" class="room-bar hidden" aria-label="聯機房間狀態">
+      <div class="room-bar-top">
+        <div class="room-identity">
+          <span class="field-label">房號</span>
+          <strong id="room-code-display" class="room-code-badge mono">------</strong>
+          <button id="btn-copy-code" class="btn btn-outline btn-sm" type="button">複製房號</button>
+          <button id="btn-copy-link" class="btn btn-outline btn-sm" type="button">複製邀請連結</button>
+          <span id="room-round-meta" class="room-round-meta"></span>
+        </div>
+
+        <div class="room-actions">
+          <span class="stat-item">
+            <span class="stat-label">剩餘</span>
+            <strong id="room-remaining" class="stat-value mono">0 / 0</strong>
+          </span>
+          <span class="stat-item">
+            <span class="stat-label">時間</span>
+            <strong id="room-timer" class="stat-value mono">00:00</strong>
+          </span>
+          <button id="btn-room-start" class="btn btn-ink hidden" type="button">開始對戰</button>
+          <button id="btn-room-restart" class="btn btn-outline hidden" type="button">同房再來一局</button>
+          <button id="btn-room-leave" class="btn btn-outline" type="button">離開房間</button>
+        </div>
+      </div>
+
+      <div id="room-scoreboard" class="room-scoreboard" aria-label="即時玩家記分板"></div>
+    </section>
+
     <!-- 主遊戲區 -->
-    <main class="game-layout">
+    <main id="game-layout" class="game-layout">
       <!-- 左側：盤面主舞台 -->
       <section class="board-section" aria-label="單字搜尋盤面">
         <div class="board-header">
@@ -130,6 +214,16 @@
                 <h2>遊戲已暫停</h2>
                 <p>計時器已停止，準備好隨時繼續。</p>
                 <button id="btn-resume" class="btn btn-ink" type="button">繼續遊戲</button>
+              </div>
+            </div>
+
+            <!-- 聯機等待開戰遮罩 -->
+            <div id="waiting-overlay" class="pause-overlay hidden" role="dialog" aria-modal="false">
+              <div class="pause-card">
+                <p class="modal-kicker">WAITING FOR HOST</p>
+                <h2 id="waiting-title">等待房主開始對戰</h2>
+                <p id="waiting-desc">盤面已鎖定，待房主按下開始後全員同步開搶！</p>
+                <button id="btn-overlay-start" class="btn btn-ink hidden" type="button">開始對戰</button>
               </div>
             </div>
           </div>
@@ -264,6 +358,27 @@
       <div class="modal-footer">
         <button id="btn-refresh-leaderboard" class="btn btn-outline" type="button">重新整理</button>
         <button class="btn btn-ink" data-close-modal="modal-leaderboard" type="button">關閉</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 聯機對戰結算彈窗 -->
+  <div id="modal-room-result" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="room-result-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <p class="modal-kicker">MATCH RESULT</p>
+          <h2 id="room-result-title">對戰結束</h2>
+        </div>
+        <button class="modal-close" data-close-modal="modal-room-result" type="button" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="room-result-summary" class="victory-summary"></p>
+        <ol id="room-result-list" class="result-ranking-list"></ol>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-result-leave" class="btn btn-outline" type="button">離開房間</button>
+        <button id="btn-result-restart" class="btn btn-ink hidden" type="button">同房再來一局</button>
       </div>
     </div>
   </div>
