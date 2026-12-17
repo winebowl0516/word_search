@@ -150,6 +150,7 @@ const el = {
   modalLeaderboard: document.getElementById("modal-leaderboard"),
   leaderboardModeNote: document.getElementById("leaderboard-mode-note"),
   leaderboardTabs: document.querySelectorAll("[data-lb-difficulty]"),
+  leaderboardHintTabs: document.querySelectorAll("[data-lb-hint]"),
   leaderboardLoading: document.getElementById("leaderboard-loading"),
   leaderboardEmpty: document.getElementById("leaderboard-empty"),
   leaderboardTable: document.getElementById("leaderboard-table"),
@@ -191,7 +192,9 @@ const state = {
   clickAnchor: null,
 
   // 排行榜目前分頁
-  activeLeaderboardTab: "easy"
+  activeLeaderboardTab: "easy",
+  activeLeaderboardHintMode: "no_hint",
+  leaderboardRequestId: 0
 };
 
 let toastTimer = null;
@@ -812,22 +815,40 @@ function updateStorageBadge() {
   }
 }
 
-async function loadLeaderboardTab(difficulty) {
+function getHintModeLabel(hintMode) {
+  return hintMode === "with_hint" ? "有提示" : "無提示";
+}
+
+async function loadLeaderboardTab(difficulty, hintMode = state.activeLeaderboardHintMode) {
+  const normalizedHintMode = hintMode === "with_hint" ? "with_hint" : "no_hint";
   state.activeLeaderboardTab = difficulty;
+  state.activeLeaderboardHintMode = normalizedHintMode;
+  const requestId = ++state.leaderboardRequestId;
+
   el.leaderboardTabs.forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.lbDifficulty === difficulty);
+    const isActive = btn.dataset.lbDifficulty === difficulty;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-selected", String(isActive));
+  });
+  el.leaderboardHintTabs.forEach((btn) => {
+    const isActive = btn.dataset.lbHint === normalizedHintMode;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-selected", String(isActive));
   });
 
+  el.leaderboardLoading.textContent = "載入紀錄中...";
   el.leaderboardLoading.classList.remove("hidden");
   el.leaderboardEmpty.classList.add("hidden");
   el.leaderboardTable.classList.add("hidden");
   el.leaderboardTbody.innerHTML = "";
 
   try {
-    const rows = await fetchLeaderboard(difficulty, 30);
+    const rows = await fetchLeaderboard(difficulty, 30, normalizedHintMode);
+    if (requestId !== state.leaderboardRequestId) return;
     el.leaderboardLoading.classList.add("hidden");
 
     if (rows.length === 0) {
+      el.leaderboardEmpty.textContent = `這個難度的${getHintModeLabel(normalizedHintMode)}榜目前還沒有紀錄。`;
       el.leaderboardEmpty.classList.remove("hidden");
       return;
     }
@@ -893,6 +914,7 @@ async function loadLeaderboardTab(difficulty) {
     el.leaderboardTbody.appendChild(frag);
     el.leaderboardTable.classList.remove("hidden");
   } catch (err) {
+    if (requestId !== state.leaderboardRequestId) return;
     console.error("[Leaderboard] 讀取失敗：", err);
     el.leaderboardLoading.textContent = "載入排行榜失敗，請稍後再試。";
   }
@@ -931,16 +953,17 @@ async function handleScoreSubmit(e) {
 
     state.scoreSubmitted = true;
     el.btnSubmitScore.textContent = "已完成";
+    const boardLabel = getHintModeLabel(res.hintMode || (state.hintsUsed > 0 ? "with_hint" : "no_hint"));
     if (res.mode === "cloud") {
       if (res.updated) {
         el.submitFeedback.textContent = res.isFirstRecord
-          ? "已成功登錄你的首筆個人紀錄至全球排行榜！"
-          : "恭喜破紀錄！已更新你在本難度的個人最佳成績！";
+          ? `已成功登錄你的首筆個人紀錄至「${boardLabel}」全球排行榜！`
+          : `恭喜破紀錄！已更新你在本難度「${boardLabel}」榜的個人最佳成績！`;
       } else {
-        el.submitFeedback.textContent = `已保留你在本難度的歷史最佳成績（${formatTime(res.bestSeconds)}）。`;
+        el.submitFeedback.textContent = `已保留你在本難度「${boardLabel}」榜的歷史最佳成績（${formatTime(res.bestSeconds)}）。`;
       }
     } else {
-      el.submitFeedback.textContent = "成績已儲存至本機排行榜！";
+      el.submitFeedback.textContent = `成績已儲存至本機「${boardLabel}」排行榜！`;
     }
     el.submitFeedback.className = "form-feedback is-success";
   } catch (err) {
@@ -1501,15 +1524,23 @@ async function bootstrap() {
   // 排行榜事件
   el.btnLeaderboard.addEventListener("click", () => {
     openModal("modal-leaderboard");
-    loadLeaderboardTab(state.puzzle ? state.puzzle.difficulty : "easy");
+    loadLeaderboardTab(state.puzzle ? state.puzzle.difficulty : "easy", "no_hint");
   });
 
   el.leaderboardTabs.forEach((btn) => {
-    btn.addEventListener("click", () => loadLeaderboardTab(btn.dataset.lbDifficulty));
+    btn.addEventListener("click", () =>
+      loadLeaderboardTab(btn.dataset.lbDifficulty, state.activeLeaderboardHintMode)
+    );
+  });
+
+  el.leaderboardHintTabs.forEach((btn) => {
+    btn.addEventListener("click", () =>
+      loadLeaderboardTab(state.activeLeaderboardTab, btn.dataset.lbHint)
+    );
   });
 
   el.btnRefreshLeaderboard.addEventListener("click", () => {
-    loadLeaderboardTab(state.activeLeaderboardTab);
+    loadLeaderboardTab(state.activeLeaderboardTab, state.activeLeaderboardHintMode);
   });
 
   // 過關結算表單與按鈕
@@ -1517,7 +1548,8 @@ async function bootstrap() {
   el.btnVictoryLeaderboard.addEventListener("click", () => {
     closeModal("modal-victory");
     openModal("modal-leaderboard");
-    loadLeaderboardTab(state.puzzle ? state.puzzle.difficulty : "easy");
+    const targetHintMode = state.hintsUsed > 0 ? "with_hint" : "no_hint";
+    loadLeaderboardTab(state.puzzle ? state.puzzle.difficulty : "easy", targetHintMode);
   });
   el.btnPlayAgain.addEventListener("click", startNewGame);
 

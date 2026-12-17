@@ -1061,11 +1061,31 @@ body {
 }
 
 /* 排行榜分頁與表格 */
+.leaderboard-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 0 22px;
+  border-bottom: 1px solid var(--rule);
+}
+
 .tab-bar {
   display: flex;
   gap: 2px;
   padding: 0 22px;
   border-bottom: 1px solid var(--rule);
+}
+
+.leaderboard-controls .tab-bar {
+  padding: 0;
+  border-bottom: none;
+}
+
+.lb-hint-switch {
+  flex-shrink: 0;
+  margin: 6px 0;
 }
 
 .tab-btn {
@@ -1265,5 +1285,14 @@ body {
 
   .form-row {
     flex-direction: column;
+  }
+
+  .leaderboard-controls {
+    padding: 0 16px;
+    gap: 6px;
+  }
+
+  .lb-hint-switch {
+    margin: 0 0 8px;
   }
 }

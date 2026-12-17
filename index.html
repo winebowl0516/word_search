@@ -283,7 +283,7 @@
 
         <!-- 未登入時顯示 Google 登入引導 -->
         <div id="victory-login-box" class="victory-login-box hidden">
-          <p class="login-hint">登入 Google 帳號即可將成績登錄至全球排行榜，並自動保留你在各難度的個人最佳紀錄。</p>
+          <p class="login-hint">登入 Google 帳號即可將成績登錄至全球排行榜，並自動保留你在各難度（無提示／有提示分開）的個人最佳紀錄。</p>
           <button id="btn-victory-google-login" class="btn btn-ink btn-full" type="button">
             使用 Google 帳號登入並登錄成績
           </button>
@@ -327,16 +327,22 @@
         <button class="modal-close" data-close-modal="modal-leaderboard" type="button" aria-label="關閉">✕</button>
       </div>
 
-      <div class="tab-bar" role="tablist" aria-label="排行榜難度分頁">
-        <button class="tab-btn active" data-lb-difficulty="easy" role="tab" type="button">簡單</button>
-        <button class="tab-btn" data-lb-difficulty="medium" role="tab" type="button">中等</button>
-        <button class="tab-btn" data-lb-difficulty="hard" role="tab" type="button">困難</button>
-        <button class="tab-btn" data-lb-difficulty="nightmare" role="tab" type="button">惡夢</button>
+      <div class="leaderboard-controls">
+        <div class="tab-bar" role="tablist" aria-label="排行榜難度分頁">
+          <button class="tab-btn active" data-lb-difficulty="easy" role="tab" aria-selected="true" type="button">簡單</button>
+          <button class="tab-btn" data-lb-difficulty="medium" role="tab" aria-selected="false" type="button">中等</button>
+          <button class="tab-btn" data-lb-difficulty="hard" role="tab" aria-selected="false" type="button">困難</button>
+          <button class="tab-btn" data-lb-difficulty="nightmare" role="tab" aria-selected="false" type="button">惡夢</button>
+        </div>
+        <div class="mode-switch lb-hint-switch" role="tablist" aria-label="排行榜提示分類">
+          <button class="mode-tab active" data-lb-hint="no_hint" role="tab" aria-selected="true" type="button">無提示</button>
+          <button class="mode-tab" data-lb-hint="with_hint" role="tab" aria-selected="false" type="button">有提示</button>
+        </div>
       </div>
 
       <div class="modal-body">
         <div id="leaderboard-loading" class="empty-state hidden">載入紀錄中...</div>
-        <div id="leaderboard-empty" class="empty-state hidden">這個難度目前還沒有紀錄。</div>
+        <div id="leaderboard-empty" class="empty-state hidden">這個難度的無提示榜目前還沒有紀錄。</div>
         <div class="table-wrap">
           <table id="leaderboard-table" class="leaderboard-table">
             <thead>

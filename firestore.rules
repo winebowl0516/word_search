@@ -1,10 +1,168 @@
 rules_version = '2';
 
+// ===============================================================
+// 預期資料模型（Assumed Data Model）
+// ===============================================================
+//
+// Collection: leaderboards/{difficulty}/{bucket}/{uid}
+//   - difficulty: 'easy' | 'medium' | 'hard' | 'nightmare'
+//   - bucket:
+//       - 'scores_no_hint'   : 新版無提示排行榜（hintsUsed 必須為 0）
+//       - 'scores_with_hint' : 新版有提示排行榜（hintsUsed 必須為 1..100）
+//       - 'scores'           : 舊版相容排行榜（保留既有驗證以支援快取的舊版用戶端）
+//   - Document ID: 使用者 uid（每人每難度每分類保留個人最佳紀錄）
+//   - Fields（新版分類子集合）:
+//       - uid           : string（必填，須等於 request.auth.uid，更新時不可變更）
+//       - playerName    : string（必填，長度 1..20）
+//       - difficulty    : string（必填，須等於路徑參數 difficulty）
+//       - wordCount     : int（必填，15..80）
+//       - elapsedSeconds: int（必填，>= 5）
+//       - finalSeconds  : int（必填，>= elapsedSeconds）
+//       - hintsUsed     : int（必填，scores_no_hint 為 0；scores_with_hint 為 1..100）
+//       - photoURL      : string（選填，長度 <= 500）
+//       - category      : string（選填，長度 <= 50）
+//       - categoryLabel : string（選填，長度 <= 50）
+//       - createdAtMs   : number（選填，>= 0；更新最佳紀錄時會隨 setDoc 刷新）
+//       - updatedAt     : timestamp（選填，須等於 request.time）
+//
+// Collection: rooms/{roomCode}
+//   - 房號聯機對戰房間（維持既有規則不變）
+// ===============================================================
+
 // Firebase Firestore 安全規則
-// 1. 單人排行榜：僅限 Google 登入使用者寫入/更新自己的最佳紀錄
+// 1. 單人排行榜：僅限 Google 登入使用者寫入/更新自己的最佳紀錄（區分無提示、有提示與舊版相容集合）
 // 2. 房號聯機對戰：僅限 Google 登入使用者建立、加入與搶字
 service cloud.firestore {
   match /databases/{database}/documents {
+    // ---------------------------------------------------------------
+    // 共用輔助函式（Helper Functions）
+    // ---------------------------------------------------------------
+
+    // 確認使用者已通過 Firebase Authentication 登入
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // 確認目前登入者為指定 uid 的資源擁有者
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // 確認更新時 uid 欄位未被竄改
+    function uidNotModified() {
+      return !('uid' in resource.data) || request.resource.data.uid == resource.data.uid;
+    }
+
+    // 確認難度參數屬於允許範圍
+    function isValidDifficulty(difficulty) {
+      return difficulty in ['easy', 'medium', 'hard', 'nightmare'];
+    }
+
+    // 確認文件包含所有必填欄位
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // 確認文件僅包含允許的欄位（防止 Schema Pollution）
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // 確認選填字串欄位（若存在）型別正確且不超過長度上限
+    function isValidOptionalString(field, maxLen) {
+      return !(field in request.resource.data)
+        || (request.resource.data[field] is string
+            && request.resource.data[field].size() <= maxLen);
+    }
+
+    // ---------------------------------------------------------------
+    // 領域驗證函式（Domain Validators）
+    // ---------------------------------------------------------------
+
+    // 驗證提示次數是否符合對應分類子集合規則
+    function isValidHintsForBucket(hintsUsed, bucket) {
+      return hintsUsed is int && (
+        (bucket == 'scores_no_hint' && hintsUsed == 0)
+        || (bucket == 'scores_with_hint' && hintsUsed >= 1 && hintsUsed <= 100)
+      );
+    }
+
+    // 驗證新版分類排行榜（scores_no_hint / scores_with_hint）文件結構與欄位值
+    function isValidCategorizedScore(difficulty, bucket) {
+      let data = request.resource.data;
+      return isValidDifficulty(difficulty)
+        && hasRequiredFields([
+          'uid',
+          'playerName',
+          'difficulty',
+          'wordCount',
+          'elapsedSeconds',
+          'finalSeconds',
+          'hintsUsed'
+        ])
+        && hasOnlyAllowedFields([
+          'uid',
+          'playerName',
+          'photoURL',
+          'difficulty',
+          'category',
+          'categoryLabel',
+          'wordCount',
+          'elapsedSeconds',
+          'finalSeconds',
+          'hintsUsed',
+          'createdAtMs',
+          'updatedAt'
+        ])
+        && data.uid == request.auth.uid
+        && data.difficulty == difficulty
+        && data.playerName is string
+        && data.playerName.size() >= 1
+        && data.playerName.size() <= 20
+        && isValidOptionalString('photoURL', 500)
+        && isValidOptionalString('category', 50)
+        && isValidOptionalString('categoryLabel', 50)
+        && (!('createdAtMs' in data) || (data.createdAtMs is number && data.createdAtMs >= 0))
+        && (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt == request.time))
+        && data.wordCount is int
+        && data.wordCount >= 15
+        && data.wordCount <= 80
+        && data.elapsedSeconds is int
+        && data.elapsedSeconds >= 5
+        && data.finalSeconds is int
+        && data.finalSeconds >= data.elapsedSeconds
+        && isValidHintsForBucket(data.hintsUsed, bucket);
+    }
+
+    // 新版單人排行榜：無提示（hintsUsed == 0）
+    match /leaderboards/{difficulty}/scores_no_hint/{uid} {
+      allow read: if true;
+
+      allow create: if isOwner(uid)
+        && isValidCategorizedScore(difficulty, 'scores_no_hint');
+
+      allow update: if isOwner(uid)
+        && uidNotModified()
+        && isValidCategorizedScore(difficulty, 'scores_no_hint');
+
+      allow delete: if false;
+    }
+
+    // 新版單人排行榜：有提示（hintsUsed >= 1）
+    match /leaderboards/{difficulty}/scores_with_hint/{uid} {
+      allow read: if true;
+
+      allow create: if isOwner(uid)
+        && isValidCategorizedScore(difficulty, 'scores_with_hint');
+
+      allow update: if isOwner(uid)
+        && uidNotModified()
+        && isValidCategorizedScore(difficulty, 'scores_with_hint');
+
+      allow delete: if false;
+    }
+
+    // 舊版單人排行榜：保留既有建立/更新驗證，確保已快取的舊版用戶端與歷史紀錄合併正常運作
     match /leaderboards/{difficulty}/scores/{uid} {
       allow read: if true;
 
@@ -64,6 +222,11 @@ service cloud.firestore {
         && request.resource.data.status in ['waiting', 'playing', 'finished'];
 
       allow delete: if false;
+    }
+
+    // 預設拒絕所有未明確授權的路徑
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

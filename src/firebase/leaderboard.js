@@ -8,6 +8,43 @@ import { FIREBASE_CONFIG, isFirebaseConfigured } from "./config.js";
 
 const LOCAL_STORAGE_KEY = "word_search_local_leaderboard_v1";
 const VALID_DIFFICULTIES = ["easy", "medium", "hard", "nightmare"];
+const VALID_HINT_MODES = ["no_hint", "with_hint"];
+
+function normalizeHintMode(hintMode) {
+  return VALID_HINT_MODES.includes(hintMode) ? hintMode : "no_hint";
+}
+
+function getScoreCollectionName(hintMode) {
+  return normalizeHintMode(hintMode) === "with_hint"
+    ? "scores_with_hint"
+    : "scores_no_hint";
+}
+
+function matchesHintMode(record, hintMode) {
+  const hints = Math.max(0, Number(record?.hintsUsed) || 0);
+  return normalizeHintMode(hintMode) === "with_hint" ? hints > 0 : hints === 0;
+}
+
+function normalizeScoreDoc(docSnap, difficulty) {
+  const d = docSnap.data();
+  return {
+    id: docSnap.id,
+    uid: d.uid || docSnap.id,
+    playerName: d.playerName || "匿名玩家",
+    photoURL: d.photoURL || "",
+    difficulty: d.difficulty || difficulty,
+    categoryLabel: d.categoryLabel || "綜合",
+    wordCount: Number(d.wordCount) || 0,
+    elapsedSeconds: Number(d.elapsedSeconds) || 0,
+    finalSeconds: Number(d.finalSeconds) || 0,
+    hintsUsed: Math.max(0, Number(d.hintsUsed) || 0),
+    createdAtMs: d.updatedAt?.toMillis
+      ? d.updatedAt.toMillis()
+      : d.createdAt?.toMillis
+      ? d.createdAt.toMillis()
+      : Number(d.createdAtMs) || Date.now()
+  };
+}
 
 let state = {
   mode: "local", // "cloud" | "local"
@@ -177,46 +214,64 @@ function isBetterScore(next, prev) {
 }
 
 /**
- * 讀取指定難度的排行榜前 N 名
+ * 讀取指定難度與提示分類的排行榜前 N 名
+ * @param {string} difficulty - 難度（easy | medium | hard | nightmare）
+ * @param {number} maxItems - 最多回傳筆數
+ * @param {"no_hint" | "with_hint"} hintMode - 提示分類（預設無提示）
  */
-export async function fetchLeaderboard(difficulty, maxItems = 30) {
+export async function fetchLeaderboard(difficulty, maxItems = 30, hintMode = "no_hint") {
   if (!VALID_DIFFICULTIES.includes(difficulty)) return [];
   if (!state.initialized) await initLeaderboard();
 
+  const normalizedMode = normalizeHintMode(hintMode);
+
   if (state.mode === "cloud" && state.db && state.firestoreSdk) {
     const { collection, query, orderBy, limit, getDocs } = state.firestoreSdk;
-    const scoresRef = collection(state.db, "leaderboards", difficulty, "scores");
-    const q = query(scoresRef, orderBy("finalSeconds", "asc"), limit(maxItems));
-    const snapshot = await getDocs(q);
+    const targetCollection = getScoreCollectionName(normalizedMode);
+    const targetRef = collection(state.db, "leaderboards", difficulty, targetCollection);
+    const legacyRef = collection(state.db, "leaderboards", difficulty, "scores");
 
-    const rows = [];
-    snapshot.forEach((docSnap) => {
-      const d = docSnap.data();
-      rows.push({
-        id: docSnap.id,
-        uid: d.uid || docSnap.id,
-        playerName: d.playerName || "匿名玩家",
-        photoURL: d.photoURL || "",
-        difficulty: d.difficulty || difficulty,
-        categoryLabel: d.categoryLabel || "綜合",
-        wordCount: Number(d.wordCount) || 0,
-        elapsedSeconds: Number(d.elapsedSeconds) || 0,
-        finalSeconds: Number(d.finalSeconds) || 0,
-        hintsUsed: Number(d.hintsUsed) || 0,
-        createdAtMs: d.updatedAt?.toMillis
-          ? d.updatedAt.toMillis()
-          : d.createdAt?.toMillis
-          ? d.createdAt.toMillis()
-          : Number(d.createdAtMs) || Date.now()
-      });
-    });
+    // 同時讀取分類子集合與舊版 scores 集合，避免歷史紀錄遺失
+    const legacyLimit = Math.max(maxItems * 3, 100);
+    const [targetRes, legacyRes] = await Promise.allSettled([
+      getDocs(query(targetRef, orderBy("finalSeconds", "asc"), limit(maxItems))),
+      getDocs(query(legacyRef, orderBy("finalSeconds", "asc"), limit(legacyLimit)))
+    ]);
 
-    return sortRecords(rows);
+    if (targetRes.status === "rejected" && legacyRes.status === "rejected") {
+      throw targetRes.reason || legacyRes.reason;
+    }
+
+    if (targetRes.status === "rejected") {
+      console.warn(
+        `[Leaderboard] 無法讀取 ${targetCollection}（請確認新版 firestore.rules 已發佈），已暫時改從舊版紀錄篩選：`,
+        targetRes.reason
+      );
+    }
+
+    const byUid = new Map();
+    const mergeRow = (row) => {
+      if (!matchesHintMode(row, normalizedMode)) return;
+      const key = row.uid || row.id;
+      const prev = byUid.get(key);
+      if (!prev || isBetterScore(row, prev)) {
+        byUid.set(key, row);
+      }
+    };
+
+    if (targetRes.status === "fulfilled") {
+      targetRes.value.forEach((docSnap) => mergeRow(normalizeScoreDoc(docSnap, difficulty)));
+    }
+    if (legacyRes.status === "fulfilled") {
+      legacyRes.value.forEach((docSnap) => mergeRow(normalizeScoreDoc(docSnap, difficulty)));
+    }
+
+    return sortRecords(byUid.values()).slice(0, maxItems);
   }
 
   const store = readLocalStore();
   const list = Array.isArray(store[difficulty]) ? store[difficulty] : [];
-  return sortRecords(list).slice(0, maxItems);
+  return sortRecords(list.filter((row) => matchesHintMode(row, normalizedMode))).slice(0, maxItems);
 }
 
 /**
@@ -248,6 +303,8 @@ export async function submitScore(entry) {
     createdAtMs: Date.now()
   };
 
+  const hintMode = basePayload.hintsUsed > 0 ? "with_hint" : "no_hint";
+
   if (state.mode === "cloud" && state.db && state.firestoreSdk) {
     if (!state.currentUser) {
       throw new Error("請先使用 Google 帳號登入後再登錄排行榜");
@@ -255,44 +312,75 @@ export async function submitScore(entry) {
 
     const { doc, getDoc, setDoc, serverTimestamp } = state.firestoreSdk;
     const uid = state.currentUser.uid;
-    const scoreRef = doc(state.db, "leaderboards", basePayload.difficulty, "scores", uid);
+    const targetCollection = getScoreCollectionName(hintMode);
+    const scoreRef = doc(state.db, "leaderboards", basePayload.difficulty, targetCollection, uid);
+    const legacyRef = doc(state.db, "leaderboards", basePayload.difficulty, "scores", uid);
 
-    // 檢查是否已有個人歷史紀錄
-    const existingSnap = await getDoc(scoreRef);
-    const existingData = existingSnap.exists() ? existingSnap.data() : null;
+    try {
+      // 檢查是否已有該分類的個人歷史紀錄（並相容舊版 scores 同分類紀錄）
+      const [existingSnap, legacySnap] = await Promise.all([
+        getDoc(scoreRef),
+        getDoc(legacyRef).catch(() => null)
+      ]);
 
-    if (existingData && !isBetterScore(basePayload, existingData)) {
+      const candidates = [];
+      if (existingSnap.exists()) {
+        candidates.push(existingSnap.data());
+      }
+      if (legacySnap && legacySnap.exists()) {
+        const legacyData = legacySnap.data();
+        if (matchesHintMode(legacyData, hintMode)) {
+          candidates.push(legacyData);
+        }
+      }
+
+      const bestExisting = candidates.reduce(
+        (best, cur) => (!best || isBetterScore(cur, best) ? cur : best),
+        null
+      );
+
+      if (bestExisting && !isBetterScore(basePayload, bestExisting)) {
+        return {
+          id: uid,
+          mode: "cloud",
+          hintMode,
+          updated: false,
+          bestSeconds: Number(bestExisting.finalSeconds) || basePayload.finalSeconds
+        };
+      }
+
+      await setDoc(scoreRef, {
+        ...basePayload,
+        uid,
+        photoURL: state.currentUser.photoURL || "",
+        updatedAt: serverTimestamp()
+      });
+
       return {
         id: uid,
         mode: "cloud",
-        updated: false,
-        bestSeconds: Number(existingData.finalSeconds) || basePayload.finalSeconds
+        hintMode,
+        updated: true,
+        isFirstRecord: !bestExisting,
+        bestSeconds: basePayload.finalSeconds
       };
+    } catch (err) {
+      if (err?.code === "permission-denied") {
+        throw new Error("權限不足：請先在 Firebase Console 發佈新版 firestore.rules");
+      }
+      throw err;
     }
-
-    await setDoc(scoreRef, {
-      ...basePayload,
-      uid,
-      photoURL: state.currentUser.photoURL || "",
-      updatedAt: serverTimestamp()
-    });
-
-    return {
-      id: uid,
-      mode: "cloud",
-      updated: true,
-      isFirstRecord: !existingData,
-      bestSeconds: basePayload.finalSeconds
-    };
   }
 
-  // 本機備援模式
+  // 本機備援模式：無提示與有提示各自保留最多 100 筆
   const store = readLocalStore();
   const list = Array.isArray(store[basePayload.difficulty]) ? store[basePayload.difficulty] : [];
   const id = `local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   list.push({ id, ...basePayload });
-  store[basePayload.difficulty] = sortRecords(list).slice(0, 100);
+  const noHintList = sortRecords(list.filter((row) => matchesHintMode(row, "no_hint"))).slice(0, 100);
+  const withHintList = sortRecords(list.filter((row) => matchesHintMode(row, "with_hint"))).slice(0, 100);
+  store[basePayload.difficulty] = [...noHintList, ...withHintList];
   writeLocalStore(store);
 
-  return { id, mode: "local", updated: true, bestSeconds: basePayload.finalSeconds };
+  return { id, mode: "local", hintMode, updated: true, bestSeconds: basePayload.finalSeconds };
 }
