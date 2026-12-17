@@ -107,8 +107,6 @@ const el = {
   selectCategory: document.getElementById("select-category"),
   btnNewGame: document.getElementById("btn-new-game"),
   btnHint: document.getElementById("btn-hint"),
-  btnPause: document.getElementById("btn-pause"),
-  btnResume: document.getElementById("btn-resume"),
 
   statProgress: document.getElementById("stat-progress"),
   statTimer: document.getElementById("stat-timer"),
@@ -126,7 +124,6 @@ const el = {
   foundLinesGroup: document.getElementById("found-lines"),
   activeLineGroup: document.getElementById("active-line"),
   letterGrid: document.getElementById("letter-grid"),
-  pauseOverlay: document.getElementById("pause-overlay"),
 
   wordlistSubtitle: document.getElementById("wordlist-subtitle"),
   toggleHideFound: document.getElementById("toggle-hide-found"),
@@ -167,7 +164,6 @@ const state = {
   foundMap: new Map(), // word -> { color, start, end, claimerName? }
   elapsedSeconds: 0,
   hintsUsed: 0,
-  isPaused: false,
   isCompleted: false,
   scoreSubmitted: false,
   timerId: null,
@@ -469,7 +465,7 @@ function startTimer() {
       updateRoomTimerUI();
       return;
     }
-    if (!state.isPaused && !state.isCompleted) {
+    if (!state.isCompleted) {
       state.elapsedSeconds++;
       el.statTimer.textContent = formatTime(state.elapsedSeconds);
     }
@@ -483,18 +479,11 @@ function stopTimer() {
   }
 }
 
-function setPaused(paused) {
-  if (state.isCompleted) return;
-  state.isPaused = paused;
-  el.pauseOverlay.classList.toggle("hidden", !paused);
-  el.btnPause.textContent = paused ? "繼續" : "暫停";
-}
-
 /**
  * 提示功能：高亮某個尚未找到單字的第一個字母，並加計懲罰時間
  */
 function triggerHint() {
-  if (!state.puzzle || state.isCompleted || state.isPaused) return;
+  if (!state.puzzle || state.isCompleted) return;
   const remaining = state.puzzle.words.filter((w) => !state.foundMap.has(w.word));
   if (remaining.length === 0) return;
 
@@ -594,17 +583,13 @@ function startNewGame() {
   state.foundMap = new Map();
   state.elapsedSeconds = 0;
   state.hintsUsed = 0;
-  state.isPaused = false;
   state.isCompleted = false;
   state.scoreSubmitted = false;
   state.isDragging = false;
   state.dragStart = null;
   state.dragCurrentEnd = null;
 
-  el.pauseOverlay.classList.add("hidden");
-  el.btnPause.textContent = "暫停";
   el.btnHint.disabled = false;
-  el.btnPause.disabled = false;
 
   renderBoard();
   updateStatsUI();
@@ -618,7 +603,6 @@ function handleVictory() {
   clearClickAnchor();
   clearActiveLine();
   el.btnHint.disabled = true;
-  el.btnPause.disabled = true;
 
   sound.playVictory();
 
@@ -718,7 +702,7 @@ async function handleGoogleLogin(errorTargetEl = null) {
    Pointer Events 拖曳與雙點選字處理
    --------------------------------------------------------- */
 function onBoardPointerDown(e) {
-  if (!state.puzzle || state.isPaused || state.isCompleted) return;
+  if (!state.puzzle || state.isCompleted) return;
   if (state.mode === "multiplayer" && state.roomData?.status !== "playing") return;
   if (e.button !== undefined && e.button !== 0) return;
 
@@ -1177,7 +1161,6 @@ function handleRoomSnapshot(roomData) {
   if (state.roomRenderedRound !== round || !state.puzzle) {
     state.roomRenderedRound = round;
     state.foundMap = new Map();
-    state.isPaused = false;
     state.isCompleted = false;
     clearClickAnchor();
     clearActiveLine();
@@ -1487,8 +1470,6 @@ async function bootstrap() {
   el.selectDifficulty.addEventListener("change", startNewGame);
   el.selectCategory.addEventListener("change", startNewGame);
   el.btnHint.addEventListener("click", triggerHint);
-  el.btnPause.addEventListener("click", () => setPaused(!state.isPaused));
-  el.btnResume.addEventListener("click", () => setPaused(false));
 
   el.btnZoomOut.addEventListener("click", () => {
     state.zoomScale = Math.max(0.65, Number((state.zoomScale - 0.1).toFixed(2)));

@@ -83,7 +83,6 @@
           <button id="btn-hint" class="btn btn-outline" type="button" title="標示一個未找到單字的首字母（每次提示加計 10 秒）">
             提示 <span class="muted-note">+10s</span>
           </button>
-          <button id="btn-pause" class="btn btn-outline" type="button">暫停</button>
         </div>
       </div>
 
@@ -208,18 +207,9 @@
             </svg>
             <div id="letter-grid" class="letter-grid" role="grid" aria-label="字母方格"></div>
 
-            <!-- 暫停遮罩 -->
-            <div id="pause-overlay" class="pause-overlay hidden" role="dialog" aria-modal="false">
-              <div class="pause-card">
-                <h2>遊戲已暫停</h2>
-                <p>計時器已停止，準備好隨時繼續。</p>
-                <button id="btn-resume" class="btn btn-ink" type="button">繼續遊戲</button>
-              </div>
-            </div>
-
             <!-- 聯機等待開戰遮罩 -->
-            <div id="waiting-overlay" class="pause-overlay hidden" role="dialog" aria-modal="false">
-              <div class="pause-card">
+            <div id="waiting-overlay" class="board-overlay hidden" role="dialog" aria-modal="false">
+              <div class="board-overlay-card">
                 <p class="modal-kicker">WAITING FOR HOST</p>
                 <h2 id="waiting-title">等待房主開始對戰</h2>
                 <p id="waiting-desc">盤面已鎖定，待房主按下開始後全員同步開搶！</p>
